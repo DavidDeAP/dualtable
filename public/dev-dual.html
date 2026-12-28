@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DualTable — Banco de pruebas dual (/dev-dual)</title>
+  <style>
+    :root {
+      --bg: #070A12;
+      --panel: rgba(13, 19, 34, 0.92);
+      --border: rgba(148, 163, 184, 0.22);
+      --cyan: #00F0FF;
+      --magenta: #FF2BD6;
+      --green: #34F5A4;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 25% 20%, rgba(255, 43, 214, 0.1), transparent 40%),
+        radial-gradient(circle at 75% 80%, rgba(0, 240, 255, 0.1), transparent 40%),
+        var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 310px;
+      width: 100%;
+      height: 100%;
+    }
+
+    .stage {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      padding: 12px;
+    }
+
+    .phone-rig {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      transform-origin: center center;
+      position: relative;
+    }
+
+    .phone-frame {
+      position: relative;
+      width: 360px;
+      height: 576px; /* Exact 1 : 1.6 half-table aspect ratio */
+      background: #0B0F1A;
+      overflow: hidden;
+      box-shadow: 0 0 0 4px #1E293B, 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .phone-frame.p2 {
+      border-radius: 0 0 26px 26px; /* Becomes top-rounded once rotated 180deg, flat flush at seam Y=1 */
+      box-shadow: 0 0 0 4px rgba(255, 43, 214, 0.4), 0 -10px 40px rgba(255, 43, 214, 0.14);
+      transform: rotate(180deg);
+      transform-origin: center center;
+      transition: transform 0.25s ease;
+    }
+
+    .phone-frame.p2.unrotated {
+      transform: rotate(0deg);
+      border-radius: 26px 26px 0 0;
+    }
+
+    .phone-frame.p1 {
+      border-radius: 0 0 26px 26px;
+      box-shadow: 0 0 0 4px rgba(0, 240, 255, 0.4), 0 10px 40px rgba(0, 240, 255, 0.14);
+    }
+
+    .phone-frame iframe {
+      width: 100%;
+      height: 100%;
+      border: none;
+      display: block;
+      background: #0B0F1A;
+    }
+
+    .seam-marker {
+      position: relative;
+      width: 392px;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--cyan), #fff, var(--magenta), transparent);
+      z-index: 5;
+      pointer-events: none;
+      box-shadow: 0 0 14px rgba(255, 255, 255, 0.85);
+    }
+
+    .seam-tag {
+      position: absolute;
+      right: -66px;
+      top: -9px;
+      font-size: 11px;
+      font-weight: 700;
+      font-family: monospace;
+      color: #FFFFFF;
+      background: rgba(15, 23, 42, 0.9);
+      padding: 2px 7px;
+      border-radius: 99px;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      white-space: nowrap;
+    }
+
+    .sidebar {
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+    }
+
+    .sidebar h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      letter-spacing: 0.04em;
+      background: linear-gradient(90deg, var(--cyan), #fff, var(--magenta));
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .sidebar p {
+      margin: 0;
+      font-size: 0.82rem;
+      line-height: 1.45;
+      color: var(--muted);
+    }
+
+    .status-box {
+      background: rgba(7, 11, 20, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 0.8rem;
+    }
+
+    .status-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .mono {
+      font-family: Consolas, monospace;
+      font-weight: 700;
+    }
+
+    .cyan { color: var(--cyan); }
+    .magenta { color: var(--magenta); }
+    .green { color: var(--green); }
+
+    button {
+      width: 100%;
+      padding: 11px 14px;
+      border: none;
+      border-radius: 11px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      cursor: pointer;
+      color: #07101B;
+      transition: transform 0.1s ease, opacity 0.15s ease;
+    }
+
+    button:active { transform: scale(0.98); }
+
+    .btn-cyan { background: linear-gradient(135deg, var(--cyan), #38BDF8); }
+    .btn-green { background: linear-gradient(135deg, var(--green), var(--cyan)); }
+    .btn-magenta { background: linear-gradient(135deg, var(--magenta), #C084FC); color: #fff; }
+    .btn-ghost {
+      background: rgba(30, 41, 59, 0.65);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .math-box {
+      margin-top: auto;
+      background: rgba(7, 11, 20, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      padding: 12px;
+      font-family: Consolas, monospace;
+      font-size: 0.74rem;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+
+    .math-box strong { color: var(--text); }
+
+    @media (max-width: 780px) {
+      .layout {
+        grid-template-columns: 1fr;
+        grid-template-rows: 1fr auto;
+      }
+      .sidebar {
+        border-left: none;
+        border-top: 1px solid var(--border);
+        max-height: 36vh;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <main class="stage" id="stage">
+      <div class="phone-rig" id="phone-rig">
+        <div class="phone-frame p2" id="frame-p2" title="Jugador 2 (arriba, rotado 180°)">
+          <iframe id="iframe-p2" src="about:blank" title="Jugador 2"></iframe>
+        </div>
+
+        <div class="seam-marker" aria-hidden="true">
+          <span class="seam-tag">Y = 1.0</span>
+        </div>
+
+        <div class="phone-frame p1" id="frame-p1" title="Jugador 1 (abajo, normal)">
+          <iframe id="iframe-p1" src="about:blank" title="Jugador 1"></iframe>
+        </div>
+      </div>
+    </main>
+
+    <aside class="sidebar">
+      <h1>DualTable · /dev-dual</h1>
+      <p>Simula dos móviles verticales enfrentados borde superior contra borde superior para probar coordenadas espejadas, cruces y física en PC.</p>
+
+      <div class="status-box">
+        <div class="status-row">
+          <span>Sala activa</span>
+          <span class="mono cyan" id="status-room">----</span>
+        </div>
+        <div class="status-row">
+          <span>Jugador 2 (arriba)</span>
+          <span class="mono magenta" id="status-p2">Conectando...</span>
+        </div>
+        <div class="status-row">
+          <span>Jugador 1 (abajo)</span>
+          <span class="mono cyan" id="status-p1">Conectando...</span>
+        </div>
+        <div class="status-row">
+          <span>Rotación J2</span>
+          <span class="mono green" id="status-rot">180° ON</span>
+        </div>
+      </div>
+
+      <button class="btn-magenta" id="btn-toggle-rot" type="button">Alternar rotación J2 (180°)</button>
+      <button class="btn-green" id="btn-both-ready" type="button">Marcar ambos "Listo"</button>
+      <button class="btn-cyan" id="btn-autopair" type="button">Auto-emparejar nueva sala</button>
+      <button class="btn-ghost" id="btn-open-lobby" type="button">Probar flujo manual (Lobby)</button>
+
+      <div class="math-box">
+        <strong>Proyección física:</strong><br />
+        Global: X ∈ [0, 1], Y ∈ [0, 2]<br />
+        Unión física: Y = 1.0<br /><br />
+        <span class="cyan">J1 (Host, abajo)</span><br />
+        localX = globalX<br />
+        localY = globalY - 1<br /><br />
+        <span class="magenta">J2 (Invitado, arriba 180°)</span><br />
+        localX = 1 - globalX<br />
+        localY = 1 - globalY
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    const rig = document.getElementById('phone-rig');
+    const stage = document.getElementById('stage');
+    const frameP2 = document.getElementById('frame-p2');
+    const iframeP1 = document.getElementById('iframe-p1');
+    const iframeP2 = document.getElementById('iframe-p2');
+    const statusRoom = document.getElementById('status-room');
+    const statusP1 = document.getElementById('status-p1');
+    const statusP2 = document.getElementById('status-p2');
+    const statusRot = document.getElementById('status-rot');
+
+    let rotated = true;
+    let currentRoom = null;
+    let autoJoinEnabled = true;
+
+    function fitRig() {
+      const availW = Math.max(200, stage.clientWidth - 110);
+      const availH = Math.max(320, stage.clientHeight - 28);
+      // Size both phone iframes directly at exact 1 : 1.6 aspect ratio without CSS transform scaling
+      // so pointer/mouse hit-testing and text crispness stay 1:1.
+      const maxPhoneWByHeight = (availH - 6) / (2 * 1.6);
+      const phoneW = Math.max(180, Math.min(360, availW, maxPhoneWByHeight));
+      const phoneH = phoneW * 1.6;
+      const frameP1 = document.getElementById('frame-p1');
+      frameP1.style.width = `${Math.round(phoneW)}px`;
+      frameP1.style.height = `${Math.round(phoneH)}px`;
+      frameP2.style.width = `${Math.round(phoneW)}px`;
+      frameP2.style.height = `${Math.round(phoneH)}px`;
+      const seamMarker = document.querySelector('.seam-marker');
+      seamMarker.style.width = `${Math.round(phoneW + 28)}px`;
+    }
+
+    function autoPair() {
+      autoJoinEnabled = true;
+      currentRoom = null;
+      statusRoom.textContent = 'Creando...';
+      statusP1.textContent = 'Creando sala...';
+      statusP2.textContent = 'Esperando código...';
+      iframeP2.src = 'about:blank';
+      iframeP1.src = '/?autocreate=1&t=' + Date.now();
+    }
+
+    function manualLobby() {
+      autoJoinEnabled = false;
+      currentRoom = null;
+      statusRoom.textContent = 'Manual';
+      statusP1.textContent = 'Lobby';
+      statusP2.textContent = 'Lobby';
+      iframeP1.src = '/?manual=1&t=' + Date.now();
+      iframeP2.src = '/?manual=2&t=' + Date.now();
+    }
+
+    document.getElementById('btn-toggle-rot').addEventListener('click', () => {
+      rotated = !rotated;
+      frameP2.classList.toggle('unrotated', !rotated);
+      statusRot.textContent = rotated ? '180° ON' : '0° OFF';
+      statusRot.className = rotated ? 'mono green' : 'mono';
+    });
+
+    document.getElementById('btn-both-ready').addEventListener('click', () => {
+      iframeP1.contentWindow?.postMessage({ source: 'DualTableDev', action: 'autoReady' }, window.location.origin);
+      iframeP2.contentWindow?.postMessage({ source: 'DualTableDev', action: 'autoReady' }, window.location.origin);
+    });
+
+    document.getElementById('btn-autopair').addEventListener('click', autoPair);
+    document.getElementById('btn-open-lobby').addEventListener('click', manualLobby);
+
+    window.addEventListener('message', (event) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data;
+      if (!data || data.source !== 'DualTable') return;
+
+      const labelMap = {
+        roomCreated: 'Esperando J2',
+        calibration: 'Calibración',
+        playing: 'Jugando',
+      };
+      const label = labelMap[data.event] || data.event;
+
+      if (data.playerNum === 1) statusP1.textContent = label;
+      if (data.playerNum === 2) statusP2.textContent = label;
+
+      if (data.event === 'roomCreated' && data.roomCode && data.roomCode !== currentRoom) {
+        currentRoom = data.roomCode;
+        statusRoom.textContent = currentRoom;
+        if (autoJoinEnabled) {
+          statusP2.textContent = 'Uniéndose...';
+          iframeP2.src = `/?room=${encodeURIComponent(currentRoom)}&t=${Date.now()}`;
+        }
+      }
+    });
+
+    window.addEventListener('resize', fitRig);
+    fitRig();
+    autoPair();
+  </script>
+</body>
+</html>
