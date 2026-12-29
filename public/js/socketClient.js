@@ -1,5 +1,5 @@
 /**
- * DualTable - Relative Socket.io Client Wrapper
+ * DualTable v2 - Relative Socket.io Client Wrapper
  * Always connects using io() with no hardcoded host or port.
  */
 
@@ -48,6 +48,10 @@ export function createSocketClient() {
 
     selectGame(gameId) {
       return this.emitAck('room:selectGame', { gameId });
+    },
+
+    updateSettings(partial) {
+      return this.emitAck('room:updateSettings', partial);
     },
 
     setCalibrationReady(ready) {

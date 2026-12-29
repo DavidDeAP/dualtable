@@ -3,17 +3,25 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DualTable — Banco de pruebas dual (/dev-dual)</title>
+  <title>DualTable v2 — Banco de pruebas dual (/dev-dual)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #070A12;
-      --panel: rgba(13, 19, 34, 0.92);
-      --border: rgba(148, 163, 184, 0.22);
-      --cyan: #00F0FF;
-      --magenta: #FF2BD6;
-      --green: #34F5A4;
-      --text: #F8FAFC;
-      --muted: #94A3B8;
+      --bg: #090B10;
+      --panel: #11151F;
+      --track: #0C0F17;
+      --hairline: rgba(255, 255, 255, 0.08);
+      --hairline-strong: rgba(255, 255, 255, 0.16);
+      --p1: #22D3EE;
+      --p2: #FF4F5E;
+      --mint: #2DD4A0;
+      --amber: #F5A524;
+      --text: #F3F5F8;
+      --muted: #8B95A7;
+      --mono: "JetBrains Mono", ui-monospace, monospace;
+      --sans: "Space Grotesk", system-ui, sans-serif;
     }
 
     * { box-sizing: border-box; }
@@ -24,17 +32,16 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background:
-        radial-gradient(circle at 25% 20%, rgba(255, 43, 214, 0.1), transparent 40%),
-        radial-gradient(circle at 75% 80%, rgba(0, 240, 255, 0.1), transparent 40%),
-        var(--bg);
+      background: var(--bg);
+      background-image: radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+      background-size: 20px 20px;
       color: var(--text);
-      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-family: var(--sans);
     }
 
     .layout {
       display: grid;
-      grid-template-columns: 1fr 310px;
+      grid-template-columns: 1fr 300px;
       width: 100%;
       height: 100%;
     }
@@ -52,35 +59,36 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      transform-origin: center center;
       position: relative;
     }
 
     .phone-frame {
       position: relative;
-      width: 360px;
-      height: 576px; /* Exact 1 : 1.6 half-table aspect ratio */
-      background: #0B0F1A;
+      width: 300px;
+      height: 480px;
+      background: #090B10;
       overflow: hidden;
-      box-shadow: 0 0 0 4px #1E293B, 0 24px 60px rgba(0, 0, 0, 0.65);
+      border: 1px solid var(--hairline-strong);
     }
 
     .phone-frame.p2 {
-      border-radius: 0 0 26px 26px; /* Becomes top-rounded once rotated 180deg, flat flush at seam Y=1 */
-      box-shadow: 0 0 0 4px rgba(255, 43, 214, 0.4), 0 -10px 40px rgba(255, 43, 214, 0.14);
+      border-radius: 0 0 22px 22px;
+      border-top: none;
       transform: rotate(180deg);
       transform-origin: center center;
-      transition: transform 0.25s ease;
+      transition: transform 0.22s ease;
     }
 
     .phone-frame.p2.unrotated {
       transform: rotate(0deg);
-      border-radius: 26px 26px 0 0;
+      border-radius: 22px 22px 0 0;
+      border-top: 1px solid var(--hairline-strong);
+      border-bottom: none;
     }
 
     .phone-frame.p1 {
-      border-radius: 0 0 26px 26px;
-      box-shadow: 0 0 0 4px rgba(0, 240, 255, 0.4), 0 10px 40px rgba(0, 240, 255, 0.14);
+      border-radius: 0 0 22px 22px;
+      border-top: none;
     }
 
     .phone-frame iframe {
@@ -88,70 +96,74 @@
       height: 100%;
       border: none;
       display: block;
-      background: #0B0F1A;
+      background: #090B10;
     }
 
     .seam-marker {
       position: relative;
-      width: 392px;
+      width: 328px;
       height: 2px;
-      background: linear-gradient(90deg, transparent, var(--cyan), #fff, var(--magenta), transparent);
+      background: rgba(255, 255, 255, 0.55);
       z-index: 5;
       pointer-events: none;
-      box-shadow: 0 0 14px rgba(255, 255, 255, 0.85);
     }
 
     .seam-tag {
       position: absolute;
-      right: -66px;
+      right: -58px;
       top: -9px;
-      font-size: 11px;
+      font-family: var(--mono);
+      font-size: 10px;
       font-weight: 700;
-      font-family: monospace;
-      color: #FFFFFF;
-      background: rgba(15, 23, 42, 0.9);
-      padding: 2px 7px;
-      border-radius: 99px;
-      border: 1px solid rgba(255, 255, 255, 0.3);
+      color: var(--text);
+      background: var(--panel);
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--hairline-strong);
       white-space: nowrap;
     }
 
     .sidebar {
       background: var(--panel);
-      border-left: 1px solid var(--border);
-      padding: 20px;
+      border-left: 1px solid var(--hairline);
+      padding: 18px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
       overflow-y: auto;
     }
 
+    .kicker {
+      font-family: var(--mono);
+      font-size: 0.65rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
     .sidebar h1 {
-      margin: 0;
+      margin: -6px 0 0;
       font-size: 1.15rem;
-      letter-spacing: 0.04em;
-      background: linear-gradient(90deg, var(--cyan), #fff, var(--magenta));
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
+      font-weight: 700;
+      letter-spacing: -0.015em;
     }
 
     .sidebar p {
       margin: 0;
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       line-height: 1.45;
       color: var(--muted);
     }
 
     .status-box {
-      background: rgba(7, 11, 20, 0.85);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
+      background: var(--track);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 11px;
       display: flex;
       flex-direction: column;
       gap: 7px;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
     }
 
     .status-row {
@@ -161,46 +173,38 @@
       gap: 8px;
     }
 
-    .mono {
-      font-family: Consolas, monospace;
-      font-weight: 700;
-    }
-
-    .cyan { color: var(--cyan); }
-    .magenta { color: var(--magenta); }
-    .green { color: var(--green); }
+    .mono { font-family: var(--mono); font-weight: 600; font-size: 0.74rem; }
+    .p1 { color: var(--p1); }
+    .p2 { color: var(--p2); }
+    .mint { color: var(--mint); }
+    .amber { color: var(--amber); }
 
     button {
       width: 100%;
-      padding: 11px 14px;
-      border: none;
-      border-radius: 11px;
-      font-size: 0.86rem;
-      font-weight: 700;
+      padding: 10px 12px;
+      border: 1px solid var(--hairline-strong);
+      border-radius: 9px;
+      background: var(--track);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 0.82rem;
+      font-weight: 600;
       cursor: pointer;
-      color: #07101B;
-      transition: transform 0.1s ease, opacity 0.15s ease;
+      transition: background-color 0.12s ease, transform 0.08s ease;
     }
 
     button:active { transform: scale(0.98); }
-
-    .btn-cyan { background: linear-gradient(135deg, var(--cyan), #38BDF8); }
-    .btn-green { background: linear-gradient(135deg, var(--green), var(--cyan)); }
-    .btn-magenta { background: linear-gradient(135deg, var(--magenta), #C084FC); color: #fff; }
-    .btn-ghost {
-      background: rgba(30, 41, 59, 0.65);
-      color: var(--text);
-      border: 1px solid var(--border);
-    }
+    .btn-primary { background: var(--text); color: var(--bg); border-color: transparent; }
+    .btn-confirm { background: var(--mint); color: #061410; border-color: transparent; font-weight: 700; }
 
     .math-box {
       margin-top: auto;
-      background: rgba(7, 11, 20, 0.72);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 12px;
-      padding: 12px;
-      font-family: Consolas, monospace;
-      font-size: 0.74rem;
+      background: var(--track);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 11px;
+      font-family: var(--mono);
+      font-size: 0.7rem;
       line-height: 1.55;
       color: var(--muted);
     }
@@ -214,7 +218,7 @@
       }
       .sidebar {
         border-left: none;
-        border-top: 1px solid var(--border);
+        border-top: 1px solid var(--hairline);
         max-height: 36vh;
       }
     }
@@ -228,7 +232,7 @@
           <iframe id="iframe-p2" src="about:blank" title="Jugador 2"></iframe>
         </div>
 
-        <div class="seam-marker" aria-hidden="true">
+        <div class="seam-marker" id="seam-marker" aria-hidden="true">
           <span class="seam-tag">Y = 1.0</span>
         </div>
 
@@ -239,57 +243,62 @@
     </main>
 
     <aside class="sidebar">
-      <h1>DualTable · /dev-dual</h1>
-      <p>Simula dos móviles verticales enfrentados borde superior contra borde superior para probar coordenadas espejadas, cruces y física en PC.</p>
+      <span class="kicker">DualTable v2 · Test Bench</span>
+      <h1>/dev-dual</h1>
+      <p>Dos iframes verticales enfrentados borde superior contra borde superior con proporción exacta 1:1.6 y sin escalado CSS.</p>
 
       <div class="status-box">
         <div class="status-row">
           <span>Sala activa</span>
-          <span class="mono cyan" id="status-room">----</span>
+          <span class="mono p1" id="status-room">----</span>
+        </div>
+        <div class="status-row">
+          <span>Ajustes</span>
+          <span class="mono amber" id="status-settings">Normal · 5 pts</span>
         </div>
         <div class="status-row">
           <span>Jugador 2 (arriba)</span>
-          <span class="mono magenta" id="status-p2">Conectando...</span>
+          <span class="mono p2" id="status-p2">Conectando...</span>
         </div>
         <div class="status-row">
           <span>Jugador 1 (abajo)</span>
-          <span class="mono cyan" id="status-p1">Conectando...</span>
+          <span class="mono p1" id="status-p1">Conectando...</span>
         </div>
         <div class="status-row">
           <span>Rotación J2</span>
-          <span class="mono green" id="status-rot">180° ON</span>
+          <span class="mono mint" id="status-rot">180° ON</span>
         </div>
       </div>
 
-      <button class="btn-magenta" id="btn-toggle-rot" type="button">Alternar rotación J2 (180°)</button>
-      <button class="btn-green" id="btn-both-ready" type="button">Marcar ambos "Listo"</button>
-      <button class="btn-cyan" id="btn-autopair" type="button">Auto-emparejar nueva sala</button>
-      <button class="btn-ghost" id="btn-open-lobby" type="button">Probar flujo manual (Lobby)</button>
+      <button class="btn-confirm" id="btn-both-ready" type="button">Marcar ambos "Listo"</button>
+      <button class="btn-primary" id="btn-autopair" type="button">Auto-emparejar nueva sala</button>
+      <button id="btn-toggle-rot" type="button">Alternar rotación J2 (180°)</button>
+      <button id="btn-open-lobby" type="button">Probar flujo manual (Lobby)</button>
 
       <div class="math-box">
         <strong>Proyección física:</strong><br />
-        Global: X ∈ [0, 1], Y ∈ [0, 2]<br />
-        Unión física: Y = 1.0<br /><br />
-        <span class="cyan">J1 (Host, abajo)</span><br />
-        localX = globalX<br />
-        localY = globalY - 1<br /><br />
-        <span class="magenta">J2 (Invitado, arriba 180°)</span><br />
-        localX = 1 - globalX<br />
-        localY = 1 - globalY
+        X ∈ [0, 1], Y ∈ [0, 2], unión Y = 1.0<br /><br />
+        <span class="p1">J1 (Host)</span>: x, y - 1<br />
+        <span class="p2">J2 (180°)</span>: 1 - x, 1 - y<br /><br />
+        Portería: <strong>46%</strong> · Mazo: 15.6%
       </div>
     </aside>
   </div>
 
   <script>
-    const rig = document.getElementById('phone-rig');
     const stage = document.getElementById('stage');
+    const frameP1 = document.getElementById('frame-p1');
     const frameP2 = document.getElementById('frame-p2');
+    const seamMarker = document.getElementById('seam-marker');
     const iframeP1 = document.getElementById('iframe-p1');
     const iframeP2 = document.getElementById('iframe-p2');
     const statusRoom = document.getElementById('status-room');
+    const statusSettings = document.getElementById('status-settings');
     const statusP1 = document.getElementById('status-p1');
     const statusP2 = document.getElementById('status-p2');
     const statusRot = document.getElementById('status-rot');
+
+    const MODE_NAMES = { normal: 'Normal', double: 'Doble', crazy: 'Loco' };
 
     let rotated = true;
     let currentRoom = null;
@@ -298,18 +307,14 @@
     function fitRig() {
       const availW = Math.max(200, stage.clientWidth - 110);
       const availH = Math.max(320, stage.clientHeight - 28);
-      // Size both phone iframes directly at exact 1 : 1.6 aspect ratio without CSS transform scaling
-      // so pointer/mouse hit-testing and text crispness stay 1:1.
       const maxPhoneWByHeight = (availH - 6) / (2 * 1.6);
       const phoneW = Math.max(180, Math.min(360, availW, maxPhoneWByHeight));
       const phoneH = phoneW * 1.6;
-      const frameP1 = document.getElementById('frame-p1');
       frameP1.style.width = `${Math.round(phoneW)}px`;
       frameP1.style.height = `${Math.round(phoneH)}px`;
       frameP2.style.width = `${Math.round(phoneW)}px`;
       frameP2.style.height = `${Math.round(phoneH)}px`;
-      const seamMarker = document.querySelector('.seam-marker');
-      seamMarker.style.width = `${Math.round(phoneW + 28)}px`;
+      seamMarker.style.width = `${Math.round(phoneW + 24)}px`;
     }
 
     function autoPair() {
@@ -317,7 +322,7 @@
       currentRoom = null;
       statusRoom.textContent = 'Creando...';
       statusP1.textContent = 'Creando sala...';
-      statusP2.textContent = 'Esperando código...';
+      statusP2.textContent = 'Esperando...';
       iframeP2.src = 'about:blank';
       iframeP1.src = '/?autocreate=1&t=' + Date.now();
     }
@@ -336,7 +341,7 @@
       rotated = !rotated;
       frameP2.classList.toggle('unrotated', !rotated);
       statusRot.textContent = rotated ? '180° ON' : '0° OFF';
-      statusRot.className = rotated ? 'mono green' : 'mono';
+      statusRot.className = rotated ? 'mono mint' : 'mono';
     });
 
     document.getElementById('btn-both-ready').addEventListener('click', () => {
@@ -357,10 +362,17 @@
         calibration: 'Calibración',
         playing: 'Jugando',
       };
-      const label = labelMap[data.event] || data.event;
+      if (data.event in labelMap) {
+        if (data.playerNum === 1) statusP1.textContent = labelMap[data.event];
+        if (data.playerNum === 2) statusP2.textContent = labelMap[data.event];
+      }
 
-      if (data.playerNum === 1) statusP1.textContent = label;
-      if (data.playerNum === 2) statusP2.textContent = label;
+      if (data.settings) {
+        const s = data.settings;
+        const m = MODE_NAMES[s.mode] || s.mode;
+        const t = s.timerEnabled ? ` · ${s.timerSeconds}s` : '';
+        statusSettings.textContent = `${m} · ${s.targetScore} pts${t}`;
+      }
 
       if (data.event === 'roomCreated' && data.roomCode && data.roomCode !== currentRoom) {
         currentRoom = data.roomCode;

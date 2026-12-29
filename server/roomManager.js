@@ -6,6 +6,31 @@ const { getDefaultGameId, getGameDefinition } = require('./gameRegistry');
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const CODE_LENGTH = 4;
 
+const VALID_MODES = new Set(['normal', 'double', 'crazy']);
+const VALID_BASE_TARGETS = new Set([3, 5, 7]);
+
+const TIMER_BY_BASE_TARGET = {
+  3: 60,
+  5: 90,
+  7: 120,
+};
+
+function computeEffectiveSettings(raw) {
+  const mode = VALID_MODES.has(raw.mode) ? raw.mode : 'normal';
+  const baseTarget = VALID_BASE_TARGETS.has(Number(raw.baseTarget)) ? Number(raw.baseTarget) : 5;
+  const timerEnabled = Boolean(raw.timerEnabled);
+  const targetScore = mode === 'double' ? baseTarget * 2 : baseTarget;
+  const timerSeconds = timerEnabled ? TIMER_BY_BASE_TARGET[baseTarget] : 0;
+
+  return {
+    mode,
+    baseTarget,
+    targetScore,
+    timerEnabled,
+    timerSeconds,
+  };
+}
+
 class RoomManager {
   constructor(io) {
     this.io = io;
@@ -22,7 +47,6 @@ class RoomManager {
       }
       if (!this.rooms.has(code)) return code;
     }
-    // Fallback if somehow saturated
     return Math.random().toString(36).slice(2, 6).toUpperCase();
   }
 
@@ -41,6 +65,11 @@ class RoomManager {
         1: socket.id,
         2: null,
       },
+      settings: computeEffectiveSettings({
+        mode: 'normal',
+        baseTarget: 5,
+        timerEnabled: false,
+      }),
       readyPlayers: new Set(),
       gameInstance: null,
       createdAt: Date.now(),
@@ -56,6 +85,7 @@ class RoomManager {
       playerNum: 1,
       gameId,
       status: room.status,
+      settings: { ...room.settings },
     };
   }
 
@@ -74,7 +104,6 @@ class RoomManager {
       return { ok: false, error: `La sala ${code} no existe o ha expirado.` };
     }
 
-    // Re-check if already in this room
     const existing = this.socketToRoom.get(socket.id);
     if (existing && existing.code === code) {
       return {
@@ -83,6 +112,7 @@ class RoomManager {
         playerNum: existing.playerNum,
         gameId: room.gameId,
         status: room.status,
+        settings: { ...room.settings },
       };
     }
 
@@ -100,7 +130,6 @@ class RoomManager {
     this.socketToRoom.set(socket.id, { code, playerNum: assignedSlot });
     socket.join(code);
 
-    // Once both players are connected, enter calibration phase cleanly
     if (room.players[1] && room.players[2]) {
       room.status = 'calibration';
       room.readyPlayers.clear();
@@ -113,7 +142,40 @@ class RoomManager {
       playerNum: assignedSlot,
       gameId: room.gameId,
       status: room.status,
+      settings: { ...room.settings },
     };
+  }
+
+  updateSettings(socket, partial) {
+    const entry = this.socketToRoom.get(socket.id);
+    if (!entry) return { ok: false, error: 'No estás en ninguna sala.' };
+    const room = this.rooms.get(entry.code);
+    if (!room) return { ok: false, error: 'Sala no encontrada.' };
+    if (entry.playerNum !== 1) return { ok: false, error: 'Solo el anfitrión puede cambiar los ajustes.' };
+    if (room.status === 'playing') return { ok: false, error: 'No se puede cambiar durante la partida.' };
+
+    const merged = {
+      mode: partial && partial.mode !== undefined ? partial.mode : room.settings.mode,
+      baseTarget:
+        partial && partial.baseTarget !== undefined ? Number(partial.baseTarget) : room.settings.baseTarget,
+      timerEnabled:
+        partial && partial.timerEnabled !== undefined ? Boolean(partial.timerEnabled) : room.settings.timerEnabled,
+    };
+
+    room.settings = computeEffectiveSettings(merged);
+    // Clear ready confirmations so both players acknowledge updated rules
+    room.readyPlayers.clear();
+
+    this.io.to(room.code).emit('room:settingsUpdated', {
+      settings: { ...room.settings },
+      readyPlayers: [],
+    });
+
+    if (room.status === 'calibration') {
+      this.io.to(room.code).emit('calibration:update', { readyPlayers: [] });
+    }
+
+    return { ok: true, settings: { ...room.settings } };
   }
 
   selectGame(socket, gameId) {
@@ -141,7 +203,6 @@ class RoomManager {
     if (!entry) return { ok: false };
     const room = this.rooms.get(entry.code);
     if (!room || !room.players[1] || !room.players[2]) return { ok: false };
-
     if (room.status !== 'calibration') return { ok: false };
 
     if (isReady) room.readyPlayers.add(entry.playerNum);
@@ -222,7 +283,7 @@ class RoomManager {
     room.status = 'playing';
     this._emitRoomState(room);
     room.gameInstance = def.createInstance(room, this.io);
-    room.gameInstance.startMatch();
+    room.gameInstance.startMatch(room.settings);
   }
 
   _stopGameInstance(room) {
@@ -237,6 +298,7 @@ class RoomManager {
       code: room.code,
       gameId: room.gameId,
       status: room.status,
+      settings: { ...room.settings },
       playersConnected: [
         ...(room.players[1] ? [1] : []),
         ...(room.players[2] ? [2] : []),
@@ -250,4 +312,5 @@ class RoomManager {
   }
 }
 
+RoomManager.computeEffectiveSettings = computeEffectiveSettings;
 module.exports = RoomManager;

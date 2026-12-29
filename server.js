@@ -35,6 +35,7 @@ app.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
     service: 'DualTable',
+    version: '2.0.0',
     uptime: Math.floor(process.uptime()),
     rooms: roomManager.getRoomCount(),
   });
@@ -73,7 +74,7 @@ app.get('/api/qr', async (req, res) => {
       width: 320,
       margin: 2,
       color: {
-        dark: '#0B0F1A',
+        dark: '#090B10',
         light: '#FFFFFF',
       },
       errorCorrectionLevel: 'M',
@@ -119,6 +120,11 @@ io.on('connection', (socket) => {
     if (typeof ack === 'function') ack(result);
   });
 
+  socket.on('room:updateSettings', (payload, ack) => {
+    const result = roomManager.updateSettings(socket, payload);
+    if (typeof ack === 'function') ack(result);
+  });
+
   socket.on('calibration:ready', (payload) => {
     const isReady = Boolean(payload && payload.ready);
     roomManager.setCalibrationReady(socket, isReady);
@@ -158,7 +164,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 
 server.listen(PORT, HOST, () => {
-  console.log(`\n  DualTable server listening on http://localhost:${PORT}`);
+  console.log(`\n  DualTable v2 server listening on http://localhost:${PORT}`);
   console.log(`  Dual test bench: http://localhost:${PORT}/dev-dual`);
   console.log(`  Healthcheck:     http://localhost:${PORT}/health`);
   const lan = getLocalNetworkAddresses();

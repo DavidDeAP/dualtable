@@ -3,33 +3,34 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0B0F1A" />
+  <meta name="theme-color" content="#090B10" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>DualTable — Arcade Dual-Móvil</title>
+  <title>DualTable — Air Hockey Dual-Móvil</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Orbitron:wght@700;800;900&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/css/styles.css" />
 </head>
 <body>
   <div id="app">
     <!-- 1. Lobby -->
     <section id="screen-lobby" class="screen active">
-      <div class="lobby-card">
-        <div class="brand-mark">
-          <div class="brand-phones" aria-hidden="true">
-            <div class="brand-phone top"></div>
-            <div class="brand-seam"></div>
-            <div class="brand-phone"></div>
+      <div class="lobby-shell">
+        <div class="brand-block">
+          <div class="hardware-mark" aria-hidden="true">
+            <div class="hw-unit top"><span class="hw-dot"></span></div>
+            <div class="hw-seam"></div>
+            <div class="hw-unit"><span class="hw-dot"></span></div>
           </div>
-          <h1 class="brand-title">DualTable</h1>
-          <p class="brand-subtitle">Junta dos móviles frente a frente sobre la mesa y convierte tus pantallas en una consola arcade.</p>
+          <span class="brand-kicker">Sistema dual-móvil · v2</span>
+          <h1 class="brand-wordmark">DualTable</h1>
+          <p class="brand-desc">Junta dos teléfonos en vertical por su borde superior para compartir una mesa de juego en tiempo real.</p>
         </div>
 
         <div class="lobby-actions">
-          <button id="btn-create-room" class="btn btn-cyan" type="button">Crear sala</button>
-          <button id="btn-open-join" class="btn btn-magenta" type="button">Unirse a sala</button>
+          <button id="btn-create-room" class="btn btn-primary" type="button">Crear sala</button>
+          <button id="btn-open-join" class="btn btn-secondary" type="button">Unirse a sala</button>
         </div>
 
         <p id="lobby-error" class="error-msg"></p>
@@ -38,9 +39,12 @@
 
     <!-- 2. Unirse por código -->
     <section id="screen-join" class="screen">
-      <div class="panel">
-        <h2 class="panel-title">Unirse a sala</h2>
-        <p class="small-hint">Introduce el código de 4 letras o escanea el QR del otro móvil.</p>
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Unirse a sala</h2>
+          <span class="label-mono">4 letras</span>
+        </div>
+        <p class="hint">Introduce el código mostrado en el móvil anfitrión o escanea su código QR.</p>
         <input
           id="input-room-code"
           class="code-input"
@@ -53,84 +57,109 @@
           aria-label="Código de sala"
         />
         <p id="join-error" class="error-msg"></p>
-        <button id="btn-join-submit" class="btn btn-magenta" type="button">Entrar</button>
+        <button id="btn-join-submit" class="btn btn-primary" type="button">Entrar</button>
         <button id="btn-join-back" class="btn btn-ghost" type="button">Volver</button>
       </div>
     </section>
 
-    <!-- 3. Sala de espera (Host con QR + selector de minijuegos) -->
+    <!-- 3. Sala de espera (QR + Ajustes previos + Selector modular) -->
     <section id="screen-room" class="screen">
-      <div class="panel">
-        <div class="room-meta-row">
-          <span class="selector-label" style="margin:0;">Código de sala</span>
-          <button id="btn-copy-link" class="btn btn-ghost btn-small" type="button">Copiar enlace</button>
+      <div class="card">
+        <div class="card-header">
+          <span class="label-mono">Código de sala</span>
+          <button id="btn-copy-link" class="btn btn-secondary btn-inline" type="button">Copiar enlace</button>
         </div>
 
-        <div id="display-room-code" class="room-code-badge">----</div>
+        <div id="display-room-code" class="room-code-display">----</div>
 
-        <div class="qr-frame">
+        <div class="qr-wrap">
           <img id="img-room-qr" alt="Código QR para unirse a la sala" />
         </div>
 
-        <div class="waiting-pill">
-          <span class="pulse-dot"></span>
-          <span id="room-status-text">Esperando al Jugador 2...</span>
+        <div class="status-line">
+          <span class="status-dot"></span>
+          <span id="room-status-text">Esperando al Jugador 2</span>
         </div>
 
-        <div class="selector-label">Minijuego</div>
+        <div class="divider"></div>
+
+        <!-- Ajustes sincronizados visibles también en la sala -->
+        <div id="room-settings-host"></div>
+
+        <div class="divider"></div>
+
+        <span class="label-mono">Minijuego</span>
         <div id="room-game-list" class="game-list"></div>
 
         <button id="btn-room-leave" class="btn btn-ghost" type="button">Salir</button>
       </div>
     </section>
 
-    <!-- 4. Calibración de bordes superiores -->
+    <!-- 4. Calibración y confirmación previa ("Listo") -->
     <section id="screen-calibration" class="screen">
       <canvas id="calibration-canvas" class="calibration-canvas"></canvas>
 
-      <div class="calibration-ui">
-        <div id="cal-player-chip" class="player-chip">Jugador 1</div>
+      <div class="cal-panel">
+        <div class="cal-top-row">
+          <span id="cal-player-chip" class="role-chip">J1 · Anfitrión</span>
+          <span id="cal-room-code" class="room-chip-mono">----</span>
+        </div>
+
         <h2 class="cal-title">Junta los bordes superiores</h2>
-        <p class="cal-desc">Alinea las marcas luminosas de arriba para que el disco cruce de un móvil a otro sin cortes.</p>
+        <p class="cal-sub">Alinea las marcas superiores de ambos teléfonos. Cuando los dos confirmen, comienza la cuenta atrás.</p>
 
-        <div class="cal-diagram" aria-hidden="true">
-          <div class="cal-phone-mini opp">J2</div>
-          <div class="cal-seam-mini"></div>
-          <div class="cal-phone-mini">J1</div>
+        <!-- Ajustes de partida sincronizados en tiempo real -->
+        <div id="cal-settings-mount"></div>
+
+        <div class="cal-ready-grid">
+          <div id="cal-pill-self" class="ready-badge"><span class="dot"></span><span>Tú</span></div>
+          <div id="cal-pill-opp" class="ready-badge"><span class="dot"></span><span>Rival</span></div>
         </div>
 
-        <div class="cal-status-row">
-          <div id="cal-pill-self" class="cal-pill">Tú: Pendiente</div>
-          <div id="cal-pill-opp" class="cal-pill">Rival: Pendiente</div>
-        </div>
-
-        <button id="btn-cal-ready" class="btn btn-ready" type="button">Listo</button>
+        <button id="btn-cal-ready" class="btn btn-confirm" type="button">Listo</button>
       </div>
 
       <div class="cal-footer">
-        <button id="btn-cal-game" class="link-btn" type="button">Juego: Air Hockey</button>
-        <button id="btn-cal-exit" class="link-btn" type="button">Salir</button>
+        <button id="btn-cal-game" class="text-link" type="button">Air Hockey</button>
+        <button id="btn-cal-exit" class="text-link" type="button">Salir</button>
       </div>
     </section>
 
-    <!-- 5. Juego (Air Hockey Canvas) -->
+    <!-- 5. Juego (Canvas 60 FPS) -->
     <section id="screen-game" class="screen">
       <canvas id="game-canvas" class="game-canvas"></canvas>
 
       <div class="game-hud-top">
-        <div class="score-pill">
-          <span id="hud-score-p1" class="score-num p1">0</span>
-          <span class="score-sep">:</span>
-          <span id="hud-score-p2" class="score-num p2">0</span>
+        <div class="hud-pill">
+          <span id="hud-score-p1" class="score-p1">0</span>
+          <span class="score-sep">—</span>
+          <span id="hud-score-p2" class="score-p2">0</span>
         </div>
-        <div class="score-pill">
-          <span id="hud-role-label" class="score-num p1">J1</span>
+
+        <div id="hud-timer" class="hud-pill timer hidden">01:30</div>
+
+        <div class="hud-pill">
+          <span id="hud-mode-label" style="color: var(--text-secondary);">NORMAL</span>
+          <span class="score-sep">·</span>
+          <span id="hud-role-label" class="score-p1">J1</span>
+        </div>
+      </div>
+
+      <!-- Caja misteriosa / Ruleta de modificadores (Modo Loco) -->
+      <div id="modifier-bar" class="modifier-bar" aria-live="polite">
+        <div id="modifier-icon" class="modifier-icon"></div>
+        <div class="modifier-body">
+          <span id="modifier-kicker" class="modifier-kicker">EVENTO</span>
+          <span id="modifier-name" class="modifier-name">Ruleta...</span>
+        </div>
+        <div class="modifier-progress-track">
+          <div id="modifier-progress-fill" class="modifier-progress-fill"></div>
         </div>
       </div>
 
       <div class="game-controls-bottom">
-        <button id="btn-mute" class="icon-chip" type="button">Sonido ON</button>
-        <button id="btn-game-exit" class="icon-chip" type="button">Menú</button>
+        <button id="btn-mute" class="chip-btn" type="button">AUDIO ON</button>
+        <button id="btn-game-exit" class="chip-btn" type="button">SALIR</button>
       </div>
 
       <div id="center-banner" class="center-banner">
@@ -140,33 +169,41 @@
 
     <!-- Modal: Fin de partida -->
     <div id="modal-gameover" class="overlay-modal">
-      <div class="panel">
-        <h2 id="gameover-title" class="result-title win">¡VICTORIA!</h2>
-        <div class="result-score">
-          <span id="final-score-p1" style="color: var(--cyan);">7</span>
-          <span style="color: var(--muted); font-size: 1.5rem;">—</span>
-          <span id="final-score-p2" style="color: var(--magenta);">4</span>
+      <div class="card">
+        <span id="gameover-kicker" class="result-kicker">Final de partida</span>
+        <h2 id="gameover-title" class="result-title win">Victoria</h2>
+        <div class="result-scoreboard">
+          <div>
+            <div id="final-score-p1" class="result-score-num score-p1">5</div>
+            <div class="result-score-tag">Jugador 1</div>
+          </div>
+          <span class="result-sep">:</span>
+          <div>
+            <div id="final-score-p2" class="result-score-num score-p2">3</div>
+            <div class="result-score-tag">Jugador 2</div>
+          </div>
         </div>
-        <p id="rematch-status" class="small-hint">Primero a 7 puntos</p>
-        <button id="btn-rematch" class="btn btn-ready" type="button">Revancha</button>
-        <button id="btn-gameover-menu" class="btn btn-ghost" type="button">Volver al menú</button>
+        <p id="rematch-status" class="hint" style="text-align:center;">Listos para la siguiente ronda</p>
+        <button id="btn-rematch" class="btn btn-confirm" type="button">Revancha</button>
+        <button id="btn-gameover-settings" class="btn btn-secondary" type="button">Cambiar modo / ajustes</button>
+        <button id="btn-gameover-menu" class="btn btn-ghost" type="button">Menú principal</button>
       </div>
     </div>
 
     <!-- Modal: Rival desconectado -->
     <div id="modal-opponent-left" class="overlay-modal">
-      <div class="panel">
-        <h2 class="panel-title">El otro jugador ha salido</h2>
-        <p id="opponent-left-text" class="small-hint">Puedes esperar a que vuelva a entrar con el código o regresar al menú.</p>
-        <button id="btn-opp-wait" class="btn btn-cyan" type="button">Volver a la sala</button>
+      <div class="card">
+        <h2 class="card-title">Rival desconectado</h2>
+        <p id="opponent-left-text" class="hint">Puedes esperar a que se vuelva a unir con el código de sala o volver al menú.</p>
+        <button id="btn-opp-wait" class="btn btn-primary" type="button">Volver a la sala</button>
         <button id="btn-opp-menu" class="btn btn-ghost" type="button">Menú principal</button>
       </div>
     </div>
 
-    <!-- Modal: Selector de juego (desde calibración para host) -->
+    <!-- Modal: Selector de minijuego -->
     <div id="modal-game-selector" class="overlay-modal">
-      <div class="panel">
-        <h2 class="panel-title">Seleccionar minijuego</h2>
+      <div class="card">
+        <h2 class="card-title">Minijuego</h2>
         <div id="modal-game-list" class="game-list"></div>
         <button id="btn-close-game-modal" class="btn btn-ghost" type="button">Cerrar</button>
       </div>

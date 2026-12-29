@@ -1,50 +1,92 @@
 'use strict';
 
 /**
- * DualTable - Air Hockey (Server-Authoritative 60 Hz Simulation)
+ * DualTable v2 - Air Hockey (Server-Authoritative 60 Hz Simulation)
+ *
+ * Modes:
+ *   - normal : 1 puck, classic rules, target 3 / 5 / 7
+ *   - double : 2 simultaneous pucks with elastic puck-puck collisions, target 6 / 10 / 14
+ *   - crazy  : Synchronized Mario-Kart-style modifiers every MODIFIER_INTERVAL_SEC seconds
  *
  * Coordinate contract (normalized):
- *   X in [0, 1]  -> board width
- *   Y in [0, 2]  -> full combined board length (Y = 1 is the physical top-edge seam)
+ *   X in [0, 1] -> table width
+ *   Y in [0, 2] -> full combined length (Y = 1 is the physical top-edge seam)
  *     Player 1 (Host, bottom phone): Y in [1, 2], goal at Y = 2
  *     Player 2 (Guest, top phone rotated 180°): Y in [0, 1], goal at Y = 0
  *
  * Internal physics uses isotropic units (ix = x, iy = y * ASPECT) so circles,
- * corner arcs, velocities, and bounce angles stay physically exact without stretching.
+ * corners, elastic puck-puck impacts, and bounce angles remain exact.
  */
 
 const CONSTANTS = Object.freeze({
   TICK_RATE: 60,
-  ASPECT: 1.6, // Each phone half is width 1.0 x height 1.6 (full board 1.0 x 3.2)
+  ASPECT: 1.6,
   WIDTH: 1.0,
   FULL_Y: 2.0,
   HALF_Y: 1.0,
-  PUCK_RADIUS: 0.055,
-  PADDLE_RADIUS: 0.088,
-  GOAL_WIDTH: 0.35,
+
+  // Balanced goal mouth (46% width) & paddle (15.6% width) to prevent camping
+  PUCK_RADIUS: 0.052,
+  PADDLE_RADIUS: 0.078,
+  GOAL_WIDTH: 0.46,
   POST_RADIUS: 0.015,
-  CORNER_RADIUS: 0.115,
-  WIN_SCORE: 7,
+  CORNER_RADIUS: 0.112,
+
+  DEFAULT_WIN_SCORE: 5,
   COUNTDOWN_SECONDS: 3,
   GOAL_RESET_DELAY_MS: 1500,
+  DOUBLE_RESPAWN_DELAY_SEC: 1.0,
+
   FRICTION_PER_SEC: 0.72,
+  TURBO_FRICTION_PER_SEC: 0.96,
   WALL_RESTITUTION: 0.88,
-  PADDLE_RESTITUTION: 0.82,
+  PADDLE_RESTITUTION: 0.84,
+  PUCK_RESTITUTION: 0.94,
   MAX_PUCK_SPEED: 4.6,
-  MAX_PADDLE_SPEED: 5.8,
+  TURBO_SPEED_MULTIPLIER: 1.35,
+  MAX_PADDLE_SPEED: 6.0,
+
   BASE_SUBSTEPS: 8,
-  MAX_SUBSTEPS: 24,
+  MAX_SUBSTEPS: 28,
   STUCK_SPEED_THRESHOLD: 0.05,
   STUCK_TIME_LIMIT_SEC: 1.35,
+
+  // Crazy Mode synchronized modifier tuning
+  MODIFIER_INTERVAL_SEC: 12.0,
+  ROULETTE_DURATION_SEC: 2.0,
+  MODIFIER_DURATION_SEC: 9.0,
+  SHRINK_PUCK_MIN_SCALE: 0.45,
+  MINI_PADDLE_MIN_SCALE: 0.7,
+  SIDE_WIND_ACCEL: 1.32,
+  BALLOON_RADIUS: 0.056,
+  BALLOON_TTL_SEC: 5.0,
 });
+
+const MODIFIER_LIST = Object.freeze([
+  { id: 'shrinkPuck', label: 'Disco Menguante', durationSec: 9.5 },
+  { id: 'balloons', label: 'Globos Objetivo', durationSec: 9.0 },
+  { id: 'turboIce', label: 'Hielo Turbo', durationSec: 9.0 },
+  { id: 'miniPaddles', label: 'Mini-Mazos', durationSec: 9.0 },
+  { id: 'sideWind', label: 'Viento Lateral', durationSec: 9.0 },
+  { id: 'expressDouble', label: 'Disco Doble Exprés', durationSec: 9.0 },
+]);
 
 const FULL_IY = CONSTANTS.FULL_Y * CONSTANTS.ASPECT;
 const HALF_IY = CONSTANTS.HALF_Y * CONSTANTS.ASPECT;
-const GOAL_MIN_X = (CONSTANTS.WIDTH - CONSTANTS.GOAL_WIDTH) / 2; // 0.325
-const GOAL_MAX_X = GOAL_MIN_X + CONSTANTS.GOAL_WIDTH; // 0.675
+const GOAL_MIN_X = (CONSTANTS.WIDTH - CONSTANTS.GOAL_WIDTH) / 2; // 0.27
+const GOAL_MAX_X = GOAL_MIN_X + CONSTANTS.GOAL_WIDTH; // 0.73
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function smoothstep(t) {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
 }
 
 class AirHockeyGame {
@@ -52,41 +94,62 @@ class AirHockeyGame {
     this.room = room;
     this.io = io;
     this.roomId = room.code;
+
+    this.settings = {
+      mode: 'normal',
+      baseTarget: 5,
+      targetScore: CONSTANTS.DEFAULT_WIN_SCORE,
+      timerEnabled: false,
+      timerSeconds: 0,
+    };
+
     this.phase = 'idle'; // 'idle' | 'countdown' | 'playing' | 'goal' | 'gameover'
     this.tickCount = 0;
     this.loopTimer = null;
     this.phaseTimer = null;
-    this.countdownRemaining = 0;
-    this.lastScorer = null;
-    this.lastHitter = 0;
-    this.stuckTimer = 0;
+    this.score = { 1: 0, 2: 0 };
+    this.rematchReady = new Set();
+
+    // Timer & Sudden Death
+    this.timeRemaining = 0;
+    this.suddenDeath = false;
+
+    // Pucks array (supports 1 or 2 simultaneous pucks cleanly)
+    this.nextPuckId = 1;
+    this.pucks = [];
+
+    // Paddles
+    this.paddles = {
+      1: this._createPaddle(1),
+      2: this._createPaddle(2),
+    };
+
+    // Crazy Mode modifier state
+    this.modifierCooldown = CONSTANTS.MODIFIER_INTERVAL_SEC;
+    this.modifierState = 'idle'; // 'idle' | 'roulette' | 'active'
+    this.modifierTimer = 0;
+    this.modifierDuration = 0;
+    this.activeModifier = null; // modifier id
+    this.lastModifierId = null;
+    this.windDirection = 1; // +1 or -1 in global X
+    this.puckScale = 1.0;
+    this.paddleScale = 1.0;
+    this.balloons = [];
+    this.nextBalloonId = 1;
+    this.balloonWaveSpawned = false;
+
     this.tickEvents = [];
     this.lastFxTime = {
       wall: 0,
       seam: 0,
       paddle1: 0,
       paddle2: 0,
-    };
-
-    this.score = { 1: 0, 2: 0 };
-    this.rematchReady = new Set();
-
-    // Positions stored in isotropic space (ix in [0,1], iy in [0, FULL_IY])
-    this.puck = {
-      ix: 0.5,
-      iy: HALF_IY,
-      vx: 0,
-      vy: 0,
-    };
-
-    this.paddles = {
-      1: this._createPaddle(1),
-      2: this._createPaddle(2),
+      puckPuck: 0,
     };
   }
 
   _createPaddle(playerNum) {
-    const iy = playerNum === 1 ? HALF_IY + CONSTANTS.ASPECT * 0.72 : HALF_IY - CONSTANTS.ASPECT * 0.72;
+    const iy = playerNum === 1 ? HALF_IY + CONSTANTS.ASPECT * 0.76 : HALF_IY - CONSTANTS.ASPECT * 0.76;
     return {
       ix: 0.5,
       iy,
@@ -96,6 +159,29 @@ class AirHockeyGame {
       vy: 0,
       hasTarget: false,
     };
+  }
+
+  _createPuck({ ix, iy, vx = 0, vy = 0, variant = 1, temp = false }) {
+    return {
+      id: this.nextPuckId++,
+      ix,
+      iy,
+      vx,
+      vy,
+      variant, // 1 = titanium white, 2 = amber accent
+      temp, // true for Express Double temporary puck
+      active: true,
+      respawnTimer: 0,
+      fade: temp ? 0.05 : 1.0,
+      fadingOut: false,
+      lastHitter: 0,
+      stuckTimer: 0,
+    };
+  }
+
+  get puck() {
+    // Convenience getter for legacy tests / callers inspecting primary puck
+    return this.pucks[0];
   }
 
   static getPublicConfig() {
@@ -108,32 +194,87 @@ class AirHockeyGame {
       goalMaxX: GOAL_MAX_X,
       postRadius: CONSTANTS.POST_RADIUS,
       cornerRadius: CONSTANTS.CORNER_RADIUS,
-      winScore: CONSTANTS.WIN_SCORE,
+      balloonRadius: CONSTANTS.BALLOON_RADIUS,
+      modifierIntervalSec: CONSTANTS.MODIFIER_INTERVAL_SEC,
+      modifiers: MODIFIER_LIST,
     };
   }
 
-  startMatch() {
+  startMatch(rawSettings) {
     this._clearTimers();
+
+    if (rawSettings) {
+      const mode = ['normal', 'double', 'crazy'].includes(rawSettings.mode) ? rawSettings.mode : 'normal';
+      const baseTarget = [3, 5, 7].includes(Number(rawSettings.baseTarget)) ? Number(rawSettings.baseTarget) : 5;
+      const timerEnabled = Boolean(rawSettings.timerEnabled);
+      const timerMap = { 3: 60, 5: 90, 7: 120 };
+      this.settings = {
+        mode,
+        baseTarget,
+        targetScore: mode === 'double' ? baseTarget * 2 : baseTarget,
+        timerEnabled,
+        timerSeconds: timerEnabled ? timerMap[baseTarget] : 0,
+      };
+    }
+
     this.score = { 1: 0, 2: 0 };
-    this.lastScorer = null;
-    this.lastHitter = 0;
-    this.stuckTimer = 0;
     this.rematchReady.clear();
+    this.timeRemaining = this.settings.timerEnabled ? this.settings.timerSeconds : 0;
+    this.suddenDeath = false;
+
     this.paddles[1] = this._createPaddle(1);
     this.paddles[2] = this._createPaddle(2);
-    this._placePuckForServe(0); // Center start on initial kickoff
+
+    this._resetModifierState();
+    this._setupInitialPucks();
 
     this.phase = 'countdown';
-    this.countdownRemaining = CONSTANTS.COUNTDOWN_SECONDS;
     this._emitGameInit();
     this._startCountdown();
     this._startLoop();
+  }
+
+  _resetModifierState() {
+    this.modifierCooldown = Math.max(6.0, CONSTANTS.MODIFIER_INTERVAL_SEC - 2.0); // First event hits promptly in Crazy mode
+    this.modifierState = 'idle';
+    this.modifierTimer = 0;
+    this.modifierDuration = 0;
+    this.activeModifier = null;
+    this.windDirection = Math.random() < 0.5 ? 1 : -1;
+    this.puckScale = 1.0;
+    this.paddleScale = 1.0;
+    this.balloons = [];
+    this.balloonWaveSpawned = false;
+  }
+
+  _setupInitialPucks() {
+    this.pucks = [];
+    this.nextPuckId = 1;
+    if (this.settings.mode === 'double') {
+      // Spawn two balanced pucks symmetrically, one in each half, slight offset
+      this.pucks.push(
+        this._createPuck({ ix: 0.34, iy: HALF_IY + CONSTANTS.ASPECT * 0.24, vx: 0, vy: 0, variant: 1 }),
+        this._createPuck({ ix: 0.66, iy: HALF_IY - CONSTANTS.ASPECT * 0.24, vx: 0, vy: 0, variant: 2 })
+      );
+    } else {
+      const firstHalf = Math.random() < 0.5 ? 1 : -1;
+      this.pucks.push(
+        this._createPuck({
+          ix: 0.5,
+          iy: HALF_IY + firstHalf * CONSTANTS.ASPECT * 0.22,
+          vx: 0,
+          vy: 0,
+          variant: 1,
+        })
+      );
+    }
   }
 
   _emitGameInit() {
     this.io.to(this.roomId).emit('game:init', {
       gameId: 'airHockey',
       config: AirHockeyGame.getPublicConfig(),
+      settings: { ...this.settings },
       score: { ...this.score },
       state: this.getSnapshot(),
     });
@@ -148,12 +289,14 @@ class AirHockeyGame {
       this.io.to(this.roomId).emit('game:countdown', { value: remaining });
       if (remaining > 0) {
         remaining -= 1;
-        this.phaseTimer = setTimeout(emitTick, 900);
+        this.phaseTimer = setTimeout(emitTick, 850);
       } else {
         this.phase = 'playing';
-        this.stuckTimer = 0;
-        // Give a gentle initial drift toward the side that conceded or random on kickoff
-        this.io.to(this.roomId).emit('game:phase', { phase: 'playing', score: { ...this.score } });
+        this.io.to(this.roomId).emit('game:phase', {
+          phase: 'playing',
+          score: { ...this.score },
+          suddenDeath: this.suddenDeath,
+        });
         this.phaseTimer = null;
       }
     };
@@ -161,23 +304,13 @@ class AirHockeyGame {
     emitTick();
   }
 
-  _placePuckForServe(concededBy) {
-    this.puck.ix = 0.5;
-    this.puck.vx = 0;
-    this.puck.vy = 0;
-    this.stuckTimer = 0;
-    if (concededBy === 1) {
-      // Serve clearly inside Player 1's half (away from physical bezel gap)
-      this.puck.iy = HALF_IY + CONSTANTS.ASPECT * 0.3;
-    } else if (concededBy === 2) {
-      // Serve clearly inside Player 2's half
-      this.puck.iy = HALF_IY - CONSTANTS.ASPECT * 0.3;
-    } else {
-      // Initial kickoff: dead center on the seam, gentle random nudge when play begins?
-      // Place slightly inside a random half so both players immediately see the glowing puck clearly
-      const firstHalf = Math.random() < 0.5 ? 1 : -1;
-      this.puck.iy = HALF_IY + firstHalf * CONSTANTS.ASPECT * 0.22;
-    }
+  _getCurrentPuckRadius(puck) {
+    const fadeFactor = puck && puck.fadingOut ? Math.max(0.2, puck.fade) : 1.0;
+    return CONSTANTS.PUCK_RADIUS * this.puckScale * fadeFactor;
+  }
+
+  _getCurrentPaddleRadius() {
+    return CONSTANTS.PADDLE_RADIUS * this.paddleScale;
   }
 
   handlePaddleInput(playerNum, payload) {
@@ -185,7 +318,6 @@ class AirHockeyGame {
     if (!payload || typeof payload.x !== 'number' || typeof payload.y !== 'number') return;
     if (!Number.isFinite(payload.x) || !Number.isFinite(payload.y)) return;
 
-    // Input comes in normalized global coordinates (X in [0,1], Y in [0,2])
     const clamped = this._clampPaddleGlobal(playerNum, payload.x, payload.y);
     const paddle = this.paddles[playerNum];
     paddle.tx = clamped.x;
@@ -200,13 +332,13 @@ class AirHockeyGame {
     const allReady = this.rematchReady.has(1) && this.rematchReady.has(2);
     this.io.to(this.roomId).emit('game:rematchState', { readyPlayers });
     if (allReady) {
-      this.startMatch();
+      this.startMatch(this.settings);
     }
     return { allReady, readyPlayers };
   }
 
   _clampPaddleGlobal(playerNum, gx, gy) {
-    const r = CONSTANTS.PADDLE_RADIUS;
+    const r = this._getCurrentPaddleRadius();
     const ry = r / CONSTANTS.ASPECT;
     const x = clamp(gx, r, CONSTANTS.WIDTH - r);
     const minY = playerNum === 1 ? CONSTANTS.HALF_Y + ry : ry;
@@ -216,7 +348,7 @@ class AirHockeyGame {
   }
 
   _clampPaddleIsotropic(playerNum, paddle) {
-    const r = CONSTANTS.PADDLE_RADIUS;
+    const r = this._getCurrentPaddleRadius();
     paddle.ix = clamp(paddle.ix, r, CONSTANTS.WIDTH - r);
     const minIy = playerNum === 1 ? HALF_IY + r : r;
     const maxIy = playerNum === 1 ? FULL_IY - r : HALF_IY - r;
@@ -225,16 +357,15 @@ class AirHockeyGame {
 
   _startLoop() {
     this._clearLoop();
-    const intervalMs = 1000 / CONSTANTS.TICK_RATE;
+    const fixedDt = 1 / CONSTANTS.TICK_RATE;
     let lastTime = process.hrtime.bigint();
     let accumulator = 0;
-    const fixedDt = 1 / CONSTANTS.TICK_RATE;
 
     this.loopTimer = setInterval(() => {
       const now = process.hrtime.bigint();
       let frameDt = Number(now - lastTime) / 1e9;
       lastTime = now;
-      if (frameDt > 0.1) frameDt = 0.1; // Avoid spiral of death on server stall
+      if (frameDt > 0.1) frameDt = 0.1;
       accumulator += frameDt;
 
       let stepped = false;
@@ -248,20 +379,14 @@ class AirHockeyGame {
         this.io.to(this.roomId).volatile.emit('game:state', this.getSnapshot());
         this.tickEvents.length = 0;
       }
-    }, Math.max(4, Math.floor(intervalMs / 2)));
+    }, 8);
   }
 
-  /**
-   * Advances simulation by fixed dt (exposed for deterministic unit testing).
-   */
   step(dt = 1 / CONSTANTS.TICK_RATE) {
     this.tickCount += 1;
-
-    // Update paddle velocities & positions even during countdown/goal so players feel responsive
     this._preparePaddleVelocities(dt);
 
     if (this.phase !== 'playing') {
-      // Allow players to move paddles freely in their half during countdown/goal/gameover
       for (const pNum of [1, 2]) {
         const p = this.paddles[pNum];
         p.ix += p.vx * dt;
@@ -271,24 +396,58 @@ class AirHockeyGame {
       return;
     }
 
-    // Dynamic sub-stepping to prevent tunneling at high puck or paddle speeds
-    const puckSpeed = Math.hypot(this.puck.vx, this.puck.vy);
-    const p1Speed = Math.hypot(this.paddles[1].vx, this.paddles[1].vy);
-    const p2Speed = Math.hypot(this.paddles[2].vx, this.paddles[2].vy);
-    const maxSpeed = Math.max(puckSpeed, p1Speed, p2Speed);
-    const maxDisp = maxSpeed * dt;
+    // 1. Optional Match Timer & Sudden Death
+    if (this.settings.timerEnabled && !this.suddenDeath) {
+      this.timeRemaining = Math.max(0, this.timeRemaining - dt);
+      if (this.timeRemaining <= 0) {
+        if (this.score[1] !== this.score[2]) {
+          const winner = this.score[1] > this.score[2] ? 1 : 2;
+          this._finishMatch(winner, 'time');
+          return;
+        }
+        this.suddenDeath = true;
+        this.io.to(this.roomId).emit('game:suddenDeath', { score: { ...this.score } });
+      }
+    }
+
+    // 2. Crazy Mode synchronized modifier scheduler
+    if (this.settings.mode === 'crazy') {
+      this._stepModifiers(dt);
+    }
+
+    // 3. Handle respawning / fading pucks
+    this._stepPuckLifecycle(dt);
+
+    // 4. Compute effective speed/friction parameters (Turbo Ice)
+    const isTurbo = this.modifierState === 'active' && this.activeModifier === 'turboIce';
+    const maxPuckSpeed = isTurbo
+      ? CONSTANTS.MAX_PUCK_SPEED * CONSTANTS.TURBO_SPEED_MULTIPLIER
+      : CONSTANTS.MAX_PUCK_SPEED;
+    const friction = isTurbo ? CONSTANTS.TURBO_FRICTION_PER_SEC : CONSTANTS.FRICTION_PER_SEC;
+    const isWind = this.modifierState === 'active' && this.activeModifier === 'sideWind';
+
+    // 5. Dynamic sub-stepping to prevent tunneling at high speeds
+    let maxSpeed = Math.max(
+      Math.hypot(this.paddles[1].vx, this.paddles[1].vy),
+      Math.hypot(this.paddles[2].vx, this.paddles[2].vy)
+    );
+    for (const puck of this.pucks) {
+      if (!puck.active) continue;
+      const spd = Math.hypot(puck.vx, puck.vy);
+      if (spd > maxSpeed) maxSpeed = spd;
+    }
+    const minRadius = Math.max(0.02, CONSTANTS.PUCK_RADIUS * this.puckScale);
     const substeps = clamp(
-      Math.ceil(maxDisp / (CONSTANTS.PUCK_RADIUS * 0.25)),
+      Math.ceil((maxSpeed * dt) / (minRadius * 0.28)),
       CONSTANTS.BASE_SUBSTEPS,
       CONSTANTS.MAX_SUBSTEPS
     );
     const subDt = dt / substeps;
 
-    let scoredBy = 0;
-    const prevTickIy = this.puck.iy;
+    let endedMatch = false;
 
     for (let s = 0; s < substeps; s++) {
-      // 1. Move paddles incrementally
+      // Move paddles
       for (const pNum of [1, 2]) {
         const p = this.paddles[pNum];
         p.ix += p.vx * subDt;
@@ -296,100 +455,387 @@ class AirHockeyGame {
         this._clampPaddleIsotropic(pNum, p);
       }
 
-      // 2. Move puck
-      const prevIy = this.puck.iy;
-      this.puck.ix += this.puck.vx * subDt;
-      this.puck.iy += this.puck.vy * subDt;
-
-      // 3. Paddle collisions
-      this._resolvePaddleCollision(1);
-      this._resolvePaddleCollision(2);
-
-      // 4. Walls, rounded corners, and goal posts
-      this._resolveTableBounds();
-
-      // 5. Seam crossing detection (global Y = 1.0 => isotropic HALF_IY)
-      if ((prevIy < HALF_IY && this.puck.iy >= HALF_IY) || (prevIy > HALF_IY && this.puck.iy <= HALF_IY)) {
-        const direction = this.puck.iy >= HALF_IY ? 'toP1' : 'toP2';
-        this._queueSeamEvent(this.puck.ix, Math.hypot(this.puck.vx, this.puck.vy), direction);
+      // Move active pucks
+      for (const puck of this.pucks) {
+        if (!puck.active) continue;
+        puck._prevIy = puck.iy;
+        if (isWind) {
+          puck.vx += this.windDirection * CONSTANTS.SIDE_WIND_ACCEL * subDt;
+        }
+        puck.ix += puck.vx * subDt;
+        puck.iy += puck.vy * subDt;
       }
 
-      // 6. Goal detection
-      if (this.puck.ix > GOAL_MIN_X && this.puck.ix < GOAL_MAX_X) {
-        if (this.puck.iy < -CONSTANTS.PUCK_RADIUS * 0.25) {
-          scoredBy = 1; // Entered Player 2's goal (Y = 0)
-          break;
-        }
-        if (this.puck.iy > FULL_IY + CONSTANTS.PUCK_RADIUS * 0.25) {
-          scoredBy = 2; // Entered Player 1's goal (Y = 2)
-          break;
+      // Elastic puck-to-puck collisions (prevents sticking/overlap in Double & Express Double)
+      for (let i = 0; i < this.pucks.length; i++) {
+        if (!this.pucks[i].active) continue;
+        for (let j = i + 1; j < this.pucks.length; j++) {
+          if (!this.pucks[j].active) continue;
+          this._resolvePuckPuckCollision(this.pucks[i], this.pucks[j]);
         }
       }
+
+      // Paddle collisions, bounds, seam crosses, balloons, and goals
+      for (const puck of this.pucks) {
+        if (!puck.active) continue;
+
+        this._resolvePaddleCollision(1, puck, maxPuckSpeed);
+        this._resolvePaddleCollision(2, puck, maxPuckSpeed);
+        this._resolveTableBounds(puck);
+
+        // Seam cross event at global Y = 1.0 (HALF_IY)
+        if ((puck._prevIy < HALF_IY && puck.iy >= HALF_IY) || (puck._prevIy > HALF_IY && puck.iy <= HALF_IY)) {
+          this._queueSeamEvent(
+            puck.ix,
+            Math.hypot(puck.vx, puck.vy),
+            puck.iy >= HALF_IY ? 'toP1' : 'toP2'
+          );
+        }
+
+        // Balloon hits in Crazy Mode
+        if (this.balloons.length > 0 && !puck.fadingOut) {
+          const hitEnded = this._checkBalloonCollisions(puck);
+          if (hitEnded) {
+            endedMatch = true;
+            break;
+          }
+        }
+
+        // Goal check
+        if (!puck.fadingOut && puck.ix > GOAL_MIN_X && puck.ix < GOAL_MAX_X) {
+          const pr = this._getCurrentPuckRadius(puck);
+          if (puck.iy < -pr * 0.25) {
+            endedMatch = this._handleGoal(1, puck);
+            if (endedMatch) break;
+          } else if (puck.iy > FULL_IY + pr * 0.25) {
+            endedMatch = this._handleGoal(2, puck);
+            if (endedMatch) break;
+          }
+        }
+      }
+
+      if (endedMatch || this.phase !== 'playing') break;
     }
 
-    // Also guard against exact seam landing edge case when crossing across the whole tick
-    if (
-      scoredBy === 0 &&
-      ((prevTickIy < HALF_IY && this.puck.iy > HALF_IY) || (prevTickIy > HALF_IY && this.puck.iy < HALF_IY))
-    ) {
-      this._queueSeamEvent(
-        this.puck.ix,
-        Math.hypot(this.puck.vx, this.puck.vy),
-        this.puck.iy > HALF_IY ? 'toP1' : 'toP2'
-      );
-    }
+    if (this.phase !== 'playing') return;
 
-    // Apply smooth table friction
-    const damping = Math.pow(CONSTANTS.FRICTION_PER_SEC, dt);
-    this.puck.vx *= damping;
-    this.puck.vy *= damping;
+    // 6. Friction, speed clamp & anti-stuck safeguard
+    const damping = Math.pow(friction, dt);
+    for (const puck of this.pucks) {
+      if (!puck.active) continue;
+      puck.vx *= damping;
+      puck.vy *= damping;
 
-    // Clamp max puck velocity
-    const curSpeed = Math.hypot(this.puck.vx, this.puck.vy);
-    if (curSpeed > CONSTANTS.MAX_PUCK_SPEED) {
-      const scale = CONSTANTS.MAX_PUCK_SPEED / curSpeed;
-      this.puck.vx *= scale;
-      this.puck.vy *= scale;
-    } else if (curSpeed < 0.008) {
-      this.puck.vx = 0;
-      this.puck.vy = 0;
-    }
+      const curSpeed = Math.hypot(puck.vx, puck.vy);
+      if (curSpeed > maxPuckSpeed) {
+        const sc = maxPuckSpeed / curSpeed;
+        puck.vx *= sc;
+        puck.vy *= sc;
+      } else if (curSpeed < 0.008 && !isWind) {
+        puck.vx = 0;
+        puck.vy = 0;
+      }
 
-    // Anti-stuck safeguard (if puck stalls near seam or corner where players struggle to reach)
-    if (curSpeed < CONSTANTS.STUCK_SPEED_THRESHOLD && scoredBy === 0) {
-      const nearSeam = Math.abs(this.puck.iy - HALF_IY) < CONSTANTS.PADDLE_RADIUS * 0.7;
-      const nearCorner =
-        (this.puck.ix < CONSTANTS.CORNER_RADIUS * 1.15 || this.puck.ix > 1 - CONSTANTS.CORNER_RADIUS * 1.15) &&
-        (this.puck.iy < CONSTANTS.CORNER_RADIUS * 1.2 || this.puck.iy > FULL_IY - CONSTANTS.CORNER_RADIUS * 1.2);
-      if (nearSeam || nearCorner) {
-        this.stuckTimer += dt;
-        if (this.stuckTimer >= CONSTANTS.STUCK_TIME_LIMIT_SEC) {
-          this.stuckTimer = 0;
-          const pushDirX = this.puck.ix < 0.5 ? 1 : -1;
-          const pushDirY = nearSeam
-            ? this.lastHitter === 1
-              ? -1
-              : this.lastHitter === 2
+      if (curSpeed < CONSTANTS.STUCK_SPEED_THRESHOLD) {
+        const nearSeam = Math.abs(puck.iy - HALF_IY) < CONSTANTS.PADDLE_RADIUS * 0.72;
+        const nearCorner =
+          (puck.ix < CONSTANTS.CORNER_RADIUS * 1.15 || puck.ix > 1 - CONSTANTS.CORNER_RADIUS * 1.15) &&
+          (puck.iy < CONSTANTS.CORNER_RADIUS * 1.2 || puck.iy > FULL_IY - CONSTANTS.CORNER_RADIUS * 1.2);
+        if (nearSeam || nearCorner) {
+          puck.stuckTimer += dt;
+          if (puck.stuckTimer >= CONSTANTS.STUCK_TIME_LIMIT_SEC) {
+            puck.stuckTimer = 0;
+            const pushX = puck.ix < 0.5 ? 1 : -1;
+            const pushY = nearSeam
+              ? puck.lastHitter === 1
+                ? -1
+                : puck.lastHitter === 2
+                ? 1
+                : Math.random() < 0.5
+                ? 1
+                : -1
+              : puck.iy < HALF_IY
               ? 1
-              : Math.random() < 0.5
-              ? 1
-              : -1
-            : this.puck.iy < HALF_IY
-            ? 1
-            : -1;
-          this.puck.vx += pushDirX * (nearCorner ? 0.45 : (Math.random() - 0.5) * 0.3);
-          this.puck.vy += pushDirY * 0.55;
+              : -1;
+            puck.vx += pushX * (nearCorner ? 0.45 : (Math.random() - 0.5) * 0.35);
+            puck.vy += pushY * 0.58;
+          }
+        } else {
+          puck.stuckTimer = 0;
         }
       } else {
-        this.stuckTimer = 0;
+        puck.stuckTimer = 0;
       }
-    } else {
-      this.stuckTimer = 0;
+    }
+  }
+
+  _stepPuckLifecycle(dt) {
+    for (let i = this.pucks.length - 1; i >= 0; i--) {
+      const p = this.pucks[i];
+
+      if (!p.active) {
+        p.respawnTimer -= dt;
+        if (p.respawnTimer <= 0) {
+          if (p.temp) {
+            // Only respawn express temp puck if expressDouble still has time
+            if (this.modifierState === 'active' && this.activeModifier === 'expressDouble' && this.modifierTimer > 1.8) {
+              this._respawnPuck(p, p.lastConcededBy || 0);
+            } else {
+              this.pucks.splice(i, 1);
+            }
+          } else {
+            this._respawnPuck(p, p.lastConcededBy || 0);
+          }
+        }
+        continue;
+      }
+
+      if (p.fadingOut) {
+        p.fade -= dt * 1.25;
+        if (p.fade <= 0) {
+          this.pucks.splice(i, 1);
+        }
+      } else if (p.fade < 1.0) {
+        p.fade = Math.min(1.0, p.fade + dt * 2.5);
+      }
+    }
+  }
+
+  _respawnPuck(puck, concededBy) {
+    // Pick a clean spot near center/conceded side avoiding existing pucks
+    const baseIy =
+      concededBy === 1
+        ? HALF_IY + CONSTANTS.ASPECT * 0.24
+        : concededBy === 2
+        ? HALF_IY - CONSTANTS.ASPECT * 0.24
+        : HALF_IY;
+    let spawnX = 0.5;
+    let spawnY = baseIy;
+
+    const other = this.pucks.find((o) => o.id !== puck.id && o.active);
+    if (other && Math.hypot(other.ix - spawnX, other.iy - spawnY) < CONSTANTS.PUCK_RADIUS * 3.2) {
+      spawnX = other.ix > 0.5 ? 0.28 : 0.72;
     }
 
-    if (scoredBy !== 0) {
-      this._handleGoal(scoredBy);
+    puck.ix = spawnX;
+    puck.iy = spawnY;
+    puck.vx = 0;
+    puck.vy = 0;
+    puck.active = true;
+    puck.fade = 0.2;
+    puck.fadingOut = false;
+    puck.stuckTimer = 0;
+  }
+
+  _stepModifiers(dt) {
+    // Update active balloons lifetime
+    for (let i = this.balloons.length - 1; i >= 0; i--) {
+      const b = this.balloons[i];
+      b.ttl -= dt;
+      b.phase += dt * 2.6;
+      if (b.ttl <= 0) {
+        this.balloons.splice(i, 1);
+      }
     }
+
+    if (this.modifierState === 'idle') {
+      // Smoothly return any residual scales to 1.0
+      this.puckScale = lerp(this.puckScale, 1.0, Math.min(1, dt * 4));
+      this.paddleScale = lerp(this.paddleScale, 1.0, Math.min(1, dt * 4));
+
+      this.modifierCooldown -= dt;
+      if (this.modifierCooldown <= 0) {
+        this._startModifierRoulette();
+      }
+      return;
+    }
+
+    if (this.modifierState === 'roulette') {
+      this.modifierTimer -= dt;
+      if (this.modifierTimer <= 0) {
+        this._activateChosenModifier();
+      }
+      return;
+    }
+
+    if (this.modifierState === 'active') {
+      this.modifierTimer -= dt;
+      const elapsed = this.modifierDuration - this.modifierTimer;
+      const remaining = Math.max(0, this.modifierTimer);
+
+      // Continuous progressive effects
+      if (this.activeModifier === 'shrinkPuck') {
+        const shrinkInSec = 5.0;
+        const growOutSec = 1.6;
+        if (remaining < growOutSec) {
+          const t = smoothstep(1 - remaining / growOutSec);
+          this.puckScale = lerp(CONSTANTS.SHRINK_PUCK_MIN_SCALE, 1.0, t);
+        } else {
+          const t = smoothstep(elapsed / shrinkInSec);
+          this.puckScale = lerp(1.0, CONSTANTS.SHRINK_PUCK_MIN_SCALE, t);
+        }
+      } else {
+        this.puckScale = lerp(this.puckScale, 1.0, Math.min(1, dt * 5));
+      }
+
+      if (this.activeModifier === 'miniPaddles') {
+        const shrinkInSec = 1.1;
+        const growOutSec = 1.3;
+        if (remaining < growOutSec) {
+          const t = smoothstep(1 - remaining / growOutSec);
+          this.paddleScale = lerp(CONSTANTS.MINI_PADDLE_MIN_SCALE, 1.0, t);
+        } else {
+          const t = smoothstep(elapsed / shrinkInSec);
+          this.paddleScale = lerp(1.0, CONSTANTS.MINI_PADDLE_MIN_SCALE, t);
+        }
+      } else {
+        this.paddleScale = lerp(this.paddleScale, 1.0, Math.min(1, dt * 5));
+      }
+
+      // Optional quick second mini-wave of balloons halfway through
+      if (this.activeModifier === 'balloons' && !this.balloonWaveSpawned && elapsed > 4.2 && remaining > 3.0) {
+        this.balloonWaveSpawned = true;
+        this._spawnBalloonWave(2);
+      }
+
+      if (this.modifierTimer <= 0) {
+        this._endActiveModifier();
+      }
+    }
+  }
+
+  _startModifierRoulette() {
+    const pool = MODIFIER_LIST.filter((m) => m.id !== this.lastModifierId);
+    const chosen = pool[Math.floor(Math.random() * pool.length)] || MODIFIER_LIST[0];
+    this.activeModifier = chosen.id;
+    this.lastModifierId = chosen.id;
+    this.modifierState = 'roulette';
+    this.modifierTimer = CONSTANTS.ROULETTE_DURATION_SEC;
+    this.modifierDuration = chosen.durationSec;
+
+    this.io.to(this.roomId).emit('game:modifierRoulette', {
+      candidates: MODIFIER_LIST.map((m) => ({ id: m.id, label: m.label })),
+      chosenId: chosen.id,
+      chosenLabel: chosen.label,
+      spinMs: CONSTANTS.ROULETTE_DURATION_SEC * 1000,
+      durationMs: chosen.durationSec * 1000,
+    });
+  }
+
+  _activateChosenModifier() {
+    this.modifierState = 'active';
+    this.modifierTimer = this.modifierDuration;
+    this.balloonWaveSpawned = false;
+
+    if (this.activeModifier === 'sideWind') {
+      this.windDirection = Math.random() < 0.5 ? 1 : -1;
+    } else if (this.activeModifier === 'balloons') {
+      this.balloons = [];
+      this._spawnBalloonWave(3);
+    } else if (this.activeModifier === 'expressDouble') {
+      const hasTemp = this.pucks.some((p) => p.temp && !p.fadingOut);
+      if (!hasTemp) {
+        const dir = Math.random() < 0.5 ? 1 : -1;
+        this.pucks.push(
+          this._createPuck({
+            ix: 0.3 + Math.random() * 0.4,
+            iy: HALF_IY + dir * CONSTANTS.ASPECT * 0.16,
+            vx: (Math.random() - 0.5) * 1.4,
+            vy: dir * 0.85,
+            variant: 2,
+            temp: true,
+          })
+        );
+      }
+    }
+
+    const meta = MODIFIER_LIST.find((m) => m.id === this.activeModifier);
+    this.io.to(this.roomId).emit('game:modifierStart', {
+      id: this.activeModifier,
+      label: meta ? meta.label : this.activeModifier,
+      durationMs: this.modifierDuration * 1000,
+      windDirection: this.windDirection,
+    });
+  }
+
+  _endActiveModifier() {
+    const endedId = this.activeModifier;
+
+    if (endedId === 'expressDouble') {
+      for (const p of this.pucks) {
+        if (p.temp) {
+          p.fadingOut = true;
+          p.active = true;
+        }
+      }
+    } else if (endedId === 'balloons') {
+      this.balloons = [];
+    }
+
+    this.modifierState = 'idle';
+    this.activeModifier = null;
+    this.modifierTimer = 0;
+    this.modifierDuration = 0;
+    this.modifierCooldown = CONSTANTS.MODIFIER_INTERVAL_SEC;
+
+    this.io.to(this.roomId).emit('game:modifierEnd', { id: endedId });
+  }
+
+  _spawnBalloonWave(perSide) {
+    for (const ownerHalf of [1, 2]) {
+      for (let i = 0; i < perSide; i++) {
+        // Place well away from goals and outside paddle rest zones
+        let bx = 0.2;
+        let by = HALF_IY;
+        for (let attempt = 0; attempt < 20; attempt++) {
+          bx = 0.15 + Math.random() * 0.7;
+          const localY = 0.18 + Math.random() * 0.46; // Upper/mid portion of that half, away from goal
+          by = (ownerHalf === 1 ? 1 + localY : 1 - localY) * CONSTANTS.ASPECT;
+          const tooCloseBalloon = this.balloons.some((b) => Math.hypot(b.ix - bx, b.iy - by) < 0.22);
+          const tooClosePuck = this.pucks.some((p) => p.active && Math.hypot(p.ix - bx, p.iy - by) < 0.2);
+          if (!tooCloseBalloon && !tooClosePuck) break;
+        }
+        this.balloons.push({
+          id: this.nextBalloonId++,
+          ownerHalf,
+          ix: bx,
+          iy: by,
+          r: CONSTANTS.BALLOON_RADIUS,
+          ttl: CONSTANTS.BALLOON_TTL_SEC,
+          maxTtl: CONSTANTS.BALLOON_TTL_SEC,
+          phase: Math.random() * Math.PI * 2,
+        });
+      }
+    }
+  }
+
+  _checkBalloonCollisions(puck) {
+    const pr = this._getCurrentPuckRadius(puck);
+    for (let i = this.balloons.length - 1; i >= 0; i--) {
+      const b = this.balloons[i];
+      const dist = Math.hypot(puck.ix - b.ix, puck.iy - b.iy);
+      if (dist <= pr + b.r) {
+        this.balloons.splice(i, 1);
+        // Scoring: hitting a balloon in the rival's half awards +1 point!
+        const scorer = b.ownerHalf === 2 ? 1 : 2;
+        this.score[scorer] += 1;
+
+        this.io.to(this.roomId).emit('game:balloonPop', {
+          id: b.id,
+          scorer,
+          ownerHalf: b.ownerHalf,
+          x: b.ix,
+          y: b.iy / CONSTANTS.ASPECT,
+          score: { ...this.score },
+        });
+
+        if (this.suddenDeath || this.score[scorer] >= this.settings.targetScore) {
+          this._finishMatch(scorer, this.suddenDeath ? 'suddenDeath' : 'score');
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   _preparePaddleVelocities(dt) {
@@ -411,7 +857,6 @@ class AirHockeyGame {
       }
       const instVx = dx / dt;
       const instVy = dy / dt;
-      // Blend briefly to smooth network jitter while preserving snappy flick momentum
       p.vx = instVx * 0.72 + p.vx * 0.28;
       p.vy = instVy * 0.72 + p.vy * 0.28;
 
@@ -424,13 +869,66 @@ class AirHockeyGame {
     }
   }
 
-  _resolvePaddleCollision(playerNum) {
+  _resolvePuckPuckCollision(a, b) {
+    const ra = this._getCurrentPuckRadius(a);
+    const rb = this._getCurrentPuckRadius(b);
+    let dx = b.ix - a.ix;
+    let dy = b.iy - a.iy;
+    let dist = Math.hypot(dx, dy);
+    const minDist = ra + rb;
+
+    if (dist >= minDist) return;
+
+    let nx;
+    let ny;
+    if (dist < 1e-6) {
+      nx = 1;
+      ny = 0;
+      dist = 0;
+    } else {
+      nx = dx / dist;
+      ny = dy / dist;
+    }
+
+    // Separate overlap equally so pucks never stick
+    const overlap = (minDist - dist) * 0.5 + 0.0008;
+    a.ix -= nx * overlap;
+    a.iy -= ny * overlap;
+    b.ix += nx * overlap;
+    b.iy += ny * overlap;
+
+    const rvx = b.vx - a.vx;
+    const rvy = b.vy - a.vy;
+    const velAlongNormal = rvx * nx + rvy * ny;
+
+    if (velAlongNormal < 0) {
+      const impulse = (-(1 + CONSTANTS.PUCK_RESTITUTION) * velAlongNormal) / 2;
+      a.vx -= impulse * nx;
+      a.vy -= impulse * ny;
+      b.vx += impulse * nx;
+      b.vy += impulse * ny;
+
+      const now = Date.now();
+      if (now - this.lastFxTime.puckPuck > 55) {
+        this.lastFxTime.puckPuck = now;
+        this.tickEvents.push({
+          type: 'puckHit',
+          x: (a.ix + b.ix) * 0.5,
+          y: ((a.iy + b.iy) * 0.5) / CONSTANTS.ASPECT,
+          intensity: clamp(Math.abs(velAlongNormal) / 3.2, 0.2, 1.0),
+        });
+      }
+    }
+  }
+
+  _resolvePaddleCollision(playerNum, puck, maxPuckSpeed) {
     const paddle = this.paddles[playerNum];
-    const puck = this.puck;
+    const puckR = this._getCurrentPuckRadius(puck);
+    const paddleR = this._getCurrentPaddleRadius();
     let dx = puck.ix - paddle.ix;
     let dy = puck.iy - paddle.iy;
     let dist = Math.hypot(dx, dy);
-    const minDist = CONSTANTS.PUCK_RADIUS + CONSTANTS.PADDLE_RADIUS;
+    const minDist = puckR + paddleR;
 
     if (dist >= minDist) return;
 
@@ -445,7 +943,6 @@ class AirHockeyGame {
       ny = dy / dist;
     }
 
-    // Separate overlap cleanly so puck never gets stuck inside paddle
     const pushOut = minDist - dist + 0.0008;
     puck.ix += nx * pushOut;
     puck.iy += ny * pushOut;
@@ -459,14 +956,12 @@ class AirHockeyGame {
       puck.vx += impulse * nx;
       puck.vy += impulse * ny;
 
-      // Transfer slight tangential slice from moving paddle
       const tx = -ny;
       const ty = nx;
       const relTangent = rvx * tx + rvy * ty;
       puck.vx -= relTangent * 0.14 * tx;
       puck.vy -= relTangent * 0.14 * ty;
 
-      // Extra arcade punch on hard active swings
       const paddleSpeed = Math.hypot(paddle.vx, paddle.vy);
       if (paddleSpeed > 0.75) {
         const boost = Math.min(0.45, (paddleSpeed - 0.75) * 0.1);
@@ -475,25 +970,23 @@ class AirHockeyGame {
       }
 
       const speed = Math.hypot(puck.vx, puck.vy);
-      if (speed > CONSTANTS.MAX_PUCK_SPEED) {
-        const s = CONSTANTS.MAX_PUCK_SPEED / speed;
+      if (speed > maxPuckSpeed) {
+        const s = maxPuckSpeed / speed;
         puck.vx *= s;
         puck.vy *= s;
       }
 
-      this.lastHitter = playerNum;
+      puck.lastHitter = playerNum;
       const intensity = clamp(Math.abs(relNormal) / 3.2, 0.15, 1.0);
       this._queueHitEvent(playerNum, puck.ix, puck.iy / CONSTANTS.ASPECT, intensity);
     }
   }
 
-  _resolveTableBounds() {
-    const puck = this.puck;
-    const r = CONSTANTS.PUCK_RADIUS;
+  _resolveTableBounds(puck) {
+    const r = this._getCurrentPuckRadius(puck);
     const e = CONSTANTS.WALL_RESTITUTION;
     const C = CONSTANTS.CORNER_RADIUS;
 
-    // 1. Left & right side walls
     if (puck.ix < r) {
       puck.ix = r;
       if (puck.vx < 0) {
@@ -510,7 +1003,6 @@ class AirHockeyGame {
       }
     }
 
-    // 2. Rounded table corners so puck never gets stuck at 90 degrees
     const inLeft = puck.ix < C;
     const inRight = puck.ix > CONSTANTS.WIDTH - C;
     const inTop = puck.iy < C;
@@ -521,9 +1013,9 @@ class AirHockeyGame {
       const dx = puck.ix - cx;
       const dy = puck.iy - cy;
       const dist = Math.hypot(dx, dy);
-      const maxDist = C - r;
+      const maxDist = Math.max(0.01, C - r);
       if (dist > maxDist && dist > 1e-6) {
-        const nx = -dx / dist; // Inward normal pointing toward corner arc center
+        const nx = -dx / dist;
         const ny = -dy / dist;
         puck.ix = cx + (dx / dist) * maxDist;
         puck.iy = cy + (dy / dist) * maxDist;
@@ -537,7 +1029,6 @@ class AirHockeyGame {
       }
     }
 
-    // 3. Goal posts (4 rounded bumpers at the edges of both goal mouths)
     const posts = [
       { x: GOAL_MIN_X, y: 0 },
       { x: GOAL_MAX_X, y: 0 },
@@ -564,7 +1055,6 @@ class AirHockeyGame {
       }
     }
 
-    // 4. Flat back walls outside the goal openings
     const inGoalX = puck.ix > GOAL_MIN_X && puck.ix < GOAL_MAX_X;
     if (!inGoalX) {
       if (puck.iy < r) {
@@ -582,16 +1072,13 @@ class AirHockeyGame {
           this._queueWallEvent(puck.ix, CONSTANTS.FULL_Y, intensity, 'back');
         }
       }
-    } else {
-      // Keep puck laterally inside the goal pocket once past the goal line
-      if (puck.iy < 0 || puck.iy > FULL_IY) {
-        if (puck.ix < GOAL_MIN_X + r) {
-          puck.ix = GOAL_MIN_X + r;
-          if (puck.vx < 0) puck.vx = -puck.vx * 0.5;
-        } else if (puck.ix > GOAL_MAX_X - r) {
-          puck.ix = GOAL_MAX_X - r;
-          if (puck.vx > 0) puck.vx = -puck.vx * 0.5;
-        }
+    } else if (puck.iy < 0 || puck.iy > FULL_IY) {
+      if (puck.ix < GOAL_MIN_X + r) {
+        puck.ix = GOAL_MIN_X + r;
+        if (puck.vx < 0) puck.vx = -puck.vx * 0.5;
+      } else if (puck.ix > GOAL_MAX_X - r) {
+        puck.ix = GOAL_MAX_X - r;
+        if (puck.vx > 0) puck.vx = -puck.vx * 0.5;
       }
     }
   }
@@ -623,67 +1110,145 @@ class AirHockeyGame {
     });
   }
 
-  _handleGoal(scorer) {
+  /**
+   * Returns true if the match ended as a result of this goal.
+   */
+  _handleGoal(scorer, puck) {
     const concededBy = scorer === 1 ? 2 : 1;
     this.score[scorer] += 1;
-    this.lastScorer = scorer;
-    this.phase = 'goal';
 
-    const goalX = clamp(this.puck.ix, GOAL_MIN_X, GOAL_MAX_X);
+    const goalX = clamp(puck.ix, GOAL_MIN_X, GOAL_MAX_X);
     const goalY = scorer === 1 ? 0 : CONSTANTS.FULL_Y;
 
-    // Freeze puck nicely inside goal pocket during celebration
-    this.puck.vx = 0;
-    this.puck.vy = 0;
-    this.puck.iy = scorer === 1 ? -CONSTANTS.PUCK_RADIUS * 0.1 : FULL_IY + CONSTANTS.PUCK_RADIUS * 0.1;
+    const activeCount = this.pucks.filter((p) => p.active && !p.fadingOut).length;
+    const isMultiPuck = activeCount > 1;
 
     this.io.to(this.roomId).emit('game:goal', {
       scorer,
       concededBy,
+      puckId: puck.id,
+      continuous: isMultiPuck && !this.suddenDeath && this.score[scorer] < this.settings.targetScore,
       score: { ...this.score },
       x: goalX,
       y: goalY,
     });
 
-    this.io.to(this.roomId).emit('game:state', this.getSnapshot());
-
-    if (this.score[scorer] >= CONSTANTS.WIN_SCORE) {
-      this.phaseTimer = setTimeout(() => {
-        this.phase = 'gameover';
-        this.io.to(this.roomId).emit('game:over', {
-          winner: scorer,
-          score: { ...this.score },
-        });
-        this.io.to(this.roomId).emit('game:phase', { phase: 'gameover', score: { ...this.score } });
-        this.phaseTimer = null;
-      }, 1100);
-      return;
+    // Check match victory or sudden death
+    if (this.suddenDeath || this.score[scorer] >= this.settings.targetScore) {
+      puck.vx = 0;
+      puck.vy = 0;
+      this._finishMatch(scorer, this.suddenDeath ? 'suddenDeath' : 'score');
+      return true;
     }
 
-    // Reset puck after 1.5s and resume play immediately
+    // Continuous multi-puck respawn (Double mode & Express Double modifier)
+    if (isMultiPuck) {
+      puck.active = false;
+      puck.vx = 0;
+      puck.vy = 0;
+      puck.respawnTimer = CONSTANTS.DOUBLE_RESPAWN_DELAY_SEC;
+      puck.lastConcededBy = concededBy;
+      return false;
+    }
+
+    // Standard single-puck goal pause (1.5s)
+    this.phase = 'goal';
+    puck.vx = 0;
+    puck.vy = 0;
+    puck.iy = scorer === 1 ? -this._getCurrentPuckRadius(puck) * 0.1 : FULL_IY + this._getCurrentPuckRadius(puck) * 0.1;
+
+    this.io.to(this.roomId).emit('game:state', this.getSnapshot());
+
+    this._clearPhaseTimer();
     this.phaseTimer = setTimeout(() => {
       if (this.phase !== 'goal') return;
-      this._placePuckForServe(concededBy);
+      this._respawnPuck(puck, concededBy);
+      puck.iy = concededBy === 1 ? HALF_IY + CONSTANTS.ASPECT * 0.3 : HALF_IY - CONSTANTS.ASPECT * 0.3;
       this.paddles[1] = this._createPaddle(1);
       this.paddles[2] = this._createPaddle(2);
       this.phase = 'playing';
-      this.io.to(this.roomId).emit('game:phase', { phase: 'playing', score: { ...this.score } });
+      this.io.to(this.roomId).emit('game:phase', {
+        phase: 'playing',
+        score: { ...this.score },
+        suddenDeath: this.suddenDeath,
+      });
       this.io.to(this.roomId).emit('game:state', this.getSnapshot());
       this.phaseTimer = null;
     }, CONSTANTS.GOAL_RESET_DELAY_MS);
+
+    return true;
+  }
+
+  _finishMatch(winner, reason = 'score') {
+    this._clearPhaseTimer();
+    this.phase = 'goal';
+    this.io.to(this.roomId).emit('game:state', this.getSnapshot());
+    this.phaseTimer = setTimeout(() => {
+      this.phase = 'gameover';
+      this.io.to(this.roomId).emit('game:over', {
+        winner,
+        reason,
+        score: { ...this.score },
+      });
+      this.io.to(this.roomId).emit('game:phase', {
+        phase: 'gameover',
+        score: { ...this.score },
+      });
+      this.phaseTimer = null;
+    }, 950);
   }
 
   getSnapshot() {
+    const primary = this.pucks[0] || { ix: 0.5, iy: HALF_IY, vx: 0, vy: 0 };
     return {
       t: Date.now(),
       seq: this.tickCount,
       phase: this.phase,
+      timeRemaining: this.settings.timerEnabled ? Number(this.timeRemaining.toFixed(2)) : null,
+      suddenDeath: this.suddenDeath,
+      puckScale: Number(this.puckScale.toFixed(3)),
+      paddleScale: Number(this.paddleScale.toFixed(3)),
+      modifier:
+        this.settings.mode === 'crazy' && this.modifierState !== 'idle'
+          ? {
+              state: this.modifierState,
+              id: this.activeModifier,
+              remaining: Number(Math.max(0, this.modifierTimer).toFixed(2)),
+              duration: this.modifierDuration,
+              windDirection: this.windDirection,
+            }
+          : null,
+      // Single puck mirror for convenience + full pucks array for multi-puck modes
       puck: {
-        x: this.puck.ix,
-        y: this.puck.iy / CONSTANTS.ASPECT,
-        vx: this.puck.vx,
-        vy: this.puck.vy / CONSTANTS.ASPECT,
+        x: primary.ix,
+        y: primary.iy / CONSTANTS.ASPECT,
+        vx: primary.vx,
+        vy: primary.vy / CONSTANTS.ASPECT,
       },
+      pucks: this.pucks
+        .filter((p) => p.active)
+        .map((p) => ({
+          id: p.id,
+          x: p.ix,
+          y: p.iy / CONSTANTS.ASPECT,
+          vx: p.vx,
+          vy: p.vy / CONSTANTS.ASPECT,
+          variant: p.variant,
+          fade: Number(p.fade.toFixed(2)),
+          temp: p.temp,
+        })),
+      balloons:
+        this.balloons.length > 0
+          ? this.balloons.map((b) => ({
+              id: b.id,
+              ownerHalf: b.ownerHalf,
+              x: b.ix,
+              y: (b.iy / CONSTANTS.ASPECT) + Math.sin(b.phase) * 0.009,
+              r: b.r,
+              ttl: Number(b.ttl.toFixed(2)),
+              maxTtl: b.maxTtl,
+            }))
+          : undefined,
       paddles: {
         1: {
           x: this.paddles[1].ix,
@@ -729,4 +1294,5 @@ class AirHockeyGame {
 }
 
 AirHockeyGame.CONSTANTS = CONSTANTS;
+AirHockeyGame.MODIFIER_LIST = MODIFIER_LIST;
 module.exports = AirHockeyGame;
