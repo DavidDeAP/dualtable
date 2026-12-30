@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Multijugador web en tiempo real para jugar juntando dos móviles verticalmente sobre una mesa",
   "main": "server.js",
+  "license": "MIT",
   "scripts": {
     "start": "node server.js",
     "test": "node tests/physics.test.js"
